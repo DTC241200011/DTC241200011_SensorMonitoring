@@ -1,11 +1,13 @@
 using Microsoft.EntityFrameworkCore;
 using Shared.Contracts;
 using Shared.Data;
+using SensorApi;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddDbContext<SensorDbContext>(o =>
     o.UseNpgsql(builder.Configuration.GetConnectionString("Default")));
+builder.Services.AddSingleton<RabbitMqPublisher>();
 
 var app = builder.Build();
 
@@ -61,6 +63,40 @@ app.MapGet("/sensors", async (SensorDbContext db) =>
         .Select(s => new { s.Id, s.Name, s.Type, s.Threshold })
         .ToListAsync());
 
-// TODO (bước sau): POST /sensors/{id}/readings, GET /sensors/{id}/readings/latest, GET /sensors/{id}/readings
+// 3. Nhận dữ liệu đo: kiểm tra cảm biến rồi đưa vào RabbitMQ (không ghi DB tại đây)
+app.MapPost("/sensors/{id:guid}/readings", async (
+    Guid id,
+    SensorReadingRequest req,
+    SensorDbContext db,
+    RabbitMqPublisher publisher,
+    ILogger<Program> logger) =>
+{
+    var exists = await db.Sensors.AnyAsync(s => s.Id == id);
+    if (!exists)
+        return Results.NotFound(new { error = "Sensor không tồn tại" });
+
+    var message = new ReadingReceived(
+        Guid.NewGuid(),
+        id,
+        (req.Timestamp ?? DateTimeOffset.UtcNow).ToUniversalTime(),
+        req.Value);
+
+    try
+    {
+        await publisher.PublishReadingAsync(message);
+    }
+    catch (Exception ex)
+    {
+        logger.LogError(ex, "Cannot publish reading {ReadingId} of sensor {SensorId}", message.ReadingId, id);
+        return Results.Problem("Không gửi được dữ liệu vào hàng đợi", statusCode: StatusCodes.Status503ServiceUnavailable);
+    }
+
+    logger.LogInformation("Queued reading {ReadingId} of sensor {SensorId}: {Value}",
+        message.ReadingId, id, message.Value);
+
+    return Results.Accepted(value: new { message.ReadingId, message.SensorId, message.Timestamp, message.Value });
+});
+
+// TODO (bước sau): GET /sensors/{id}/readings/latest, GET /sensors/{id}/readings
 
 app.Run();
