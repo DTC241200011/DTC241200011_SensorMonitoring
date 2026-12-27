@@ -97,6 +97,60 @@ app.MapPost("/sensors/{id:guid}/readings", async (
     return Results.Accepted(value: new { message.ReadingId, message.SensorId, message.Timestamp, message.Value });
 });
 
-// TODO (bước sau): GET /sensors/{id}/readings/latest, GET /sensors/{id}/readings
+// 4. Dữ liệu đo mới nhất của một cảm biến
+app.MapGet("/sensors/{id:guid}/readings/latest", async (Guid id, SensorDbContext db) =>
+{
+    if (!await db.Sensors.AnyAsync(s => s.Id == id))
+        return Results.NotFound(new { error = "Sensor không tồn tại" });
+
+    var latest = await db.Readings
+        .AsNoTracking()
+        .Where(r => r.SensorId == id)
+        .OrderByDescending(r => r.Timestamp)
+        .Select(r => new { r.Id, r.SensorId, r.Timestamp, r.Value, r.IsAlert })
+        .FirstOrDefaultAsync();
+
+    return latest is null
+        ? Results.NotFound(new { error = "Cảm biến chưa có dữ liệu đo" })
+        : Results.Ok(latest);
+});
+
+// 5. Lịch sử dữ liệu đo theo khoảng thời gian: ?from=...&to=...&limit=...
+app.MapGet("/sensors/{id:guid}/readings", async (
+    Guid id,
+    DateTimeOffset? @from,
+    DateTimeOffset? to,
+    int? limit,
+    SensorDbContext db) =>
+{
+    if (!await db.Sensors.AnyAsync(s => s.Id == id))
+        return Results.NotFound(new { error = "Sensor không tồn tại" });
+
+    if (@from is not null && to is not null && @from > to)
+        return Results.BadRequest(new { error = "from phải nhỏ hơn hoặc bằng to" });
+
+    var take = Math.Clamp(limit ?? 100, 1, 1000);
+
+    var query = db.Readings.AsNoTracking().Where(r => r.SensorId == id);
+
+    if (@from is not null)
+    {
+        var fromUtc = @from.Value.ToUniversalTime();
+        query = query.Where(r => r.Timestamp >= fromUtc);
+    }
+    if (to is not null)
+    {
+        var toUtc = to.Value.ToUniversalTime();
+        query = query.Where(r => r.Timestamp <= toUtc);
+    }
+
+    var items = await query
+        .OrderByDescending(r => r.Timestamp)
+        .Take(take)
+        .Select(r => new { r.Id, r.Timestamp, r.Value, r.IsAlert })
+        .ToListAsync();
+
+    return Results.Ok(items);
+});
 
 app.Run();
