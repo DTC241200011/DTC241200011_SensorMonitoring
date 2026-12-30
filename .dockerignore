@@ -1,0 +1,9 @@
+cd C:\dev\SensorMonitoring
+@"
+**/bin
+**/obj
+.git
+.vs
+.vscode
+.env
+"@ | Set-Content -Path .dockerignore -Encoding ascii
